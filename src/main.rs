@@ -42,7 +42,12 @@ struct SearchJob {
     query: String,
     folder: String,
     recent: Vec<String>,
+    limit: usize,
+    more: bool,
 }
+
+const SEARCH_PAGE: usize = 30;
+const SEARCH_MAX: usize = 300;
 
 fn main() {
     if std::env::args().any(|arg| arg == "--startup") {
@@ -256,6 +261,8 @@ fn bind(ui: &Launcher, catalog: &Arc<Catalog>, recents: &Arc<search::Recents>) {
                     query,
                     folder,
                     recent,
+                    limit,
+                    more,
                 } = job;
                 if latest_worker.load(Ordering::Relaxed) != generation {
                     continue;
@@ -264,7 +271,7 @@ fn bind(ui: &Launcher, catalog: &Arc<Catalog>, recents: &Arc<search::Recents>) {
                     Vec::new()
                 } else {
                     catalog_query.read(|index| {
-                        search::query(index, query.as_str(), 30, folder.as_str(), &recent)
+                        search::query(index, query.as_str(), limit, folder.as_str(), &recent)
                     })
                 };
                 let latest_apply = Arc::clone(&latest_worker);
@@ -286,14 +293,27 @@ fn bind(ui: &Launcher, catalog: &Arc<Catalog>, recents: &Arc<search::Recents>) {
                         let Some(state) = state.as_ref() else {
                             return;
                         };
-                        apply_hits(
-                            &ui,
-                            &state.model,
-                            &state.hits,
-                            found,
-                            &catalog_apply,
-                            &query_apply,
-                        );
+                        if more {
+                            apply_more_hits(
+                                &ui,
+                                &state.model,
+                                &state.hits,
+                                found,
+                                &catalog_apply,
+                                &query_apply,
+                                limit,
+                            );
+                        } else {
+                            apply_hits(
+                                &ui,
+                                &state.model,
+                                &state.hits,
+                                found,
+                                &catalog_apply,
+                                &query_apply,
+                                limit,
+                            );
+                        }
                     });
                 });
             }
@@ -301,8 +321,14 @@ fn bind(ui: &Launcher, catalog: &Arc<Catalog>, recents: &Arc<search::Recents>) {
         .ok();
     let weak_query = weak.clone();
     let catalog_folder = Arc::clone(catalog);
+    let latest_query = Arc::clone(&latest);
+    let tx_query = tx.clone();
     ui.on_query_changed(move |query| {
         let text = query.to_string();
+        if let Some(ui) = weak_query.upgrade() {
+            ui.set_searching_more(false);
+            ui.set_has_more(false);
+        }
         if platform::folder_synced() {
             let Some(ui) = weak_query.upgrade() else {
                 return;
@@ -329,15 +355,59 @@ fn bind(ui: &Launcher, catalog: &Arc<Catalog>, recents: &Arc<search::Recents>) {
             });
             return;
         }
-        let generation = latest.fetch_add(1, Ordering::Relaxed) + 1;
+        let generation = latest_query.fetch_add(1, Ordering::Relaxed) + 1;
         let folder = FOLDER.lock().unwrap_or_else(|err| err.into_inner()).clone();
         let recent = recents_query.snapshot();
         platform::follow_folder(&text);
-        let _ = tx.send(SearchJob {
+        let _ = tx_query.send(SearchJob {
             generation,
             query: text,
             folder,
             recent,
+            limit: SEARCH_PAGE,
+            more: false,
+        });
+    });
+
+    let weak_more = weak.clone();
+    let latest_more = Arc::clone(&latest);
+    let recents_more = Arc::clone(recents);
+    let tx_more = tx;
+    ui.on_load_more(move || {
+        let Some(ui) = weak_more.upgrade() else {
+            return;
+        };
+        if ui.get_docked() || ui.get_searching_more() || !ui.get_has_more() {
+            return;
+        }
+        let query = ui.get_query().to_string();
+        if query.trim().is_empty() {
+            ui.set_has_more(false);
+            return;
+        }
+        let have = UI_STATE.with(|state| {
+            state
+                .borrow()
+                .as_ref()
+                .map(|state| state.hits.borrow().len())
+                .unwrap_or(0)
+        });
+        if have == 0 || have >= SEARCH_MAX {
+            ui.set_has_more(false);
+            return;
+        }
+        let limit = (have + SEARCH_PAGE).min(SEARCH_MAX);
+        ui.set_searching_more(true);
+        let generation = latest_more.load(Ordering::Relaxed);
+        let folder = FOLDER.lock().unwrap_or_else(|err| err.into_inner()).clone();
+        let recent = recents_more.snapshot();
+        let _ = tx_more.send(SearchJob {
+            generation,
+            query,
+            folder,
+            recent,
+            limit,
+            more: true,
         });
     });
 
@@ -687,8 +757,9 @@ fn show_folder_matches(
     if platform::in_save_dialog() {
         ui.set_save_dialog(true);
         let found = catalog.read(|index| search::folders(index, query, 80));
+        let n = found.len().max(1);
         FOLDER_PICKS.with(|slot| slot.borrow_mut().clear());
-        apply_hits(ui, model, hits, found, catalog, query);
+        apply_hits(ui, model, hits, found, catalog, query, n);
         return;
     }
     ui.set_save_dialog(false);
@@ -708,7 +779,8 @@ fn show_folder_matches(
         });
     }
     FOLDER_PICKS.with(|slot| *slot.borrow_mut() = picks);
-    apply_hits(ui, model, hits, found, catalog, query);
+    let n = found.len().max(1);
+    apply_hits(ui, model, hits, found, catalog, query, n);
     sync_pick(ui.get_selected());
 }
 
@@ -768,7 +840,7 @@ fn show_folder_launcher(ui: &Launcher, catalog: &Catalog, model: &VecModel<Row>,
     platform::set_launcher_visible(true);
     ui.set_theme(platform::theme_name().into());
     paint_summon(ui);
-    apply_hits(ui, model, hits, Vec::new(), catalog, "");
+    apply_hits(ui, model, hits, Vec::new(), catalog, "", SEARCH_PAGE);
     ui.set_motion(true);
     ui.invoke_reset();
     ui.show().ok();
@@ -800,7 +872,7 @@ fn show_launcher(ui: &Launcher, catalog: &Catalog, model: &VecModel<Row>, hits: 
     ui.set_theme(platform::theme_name().into());
     paint_summon(ui);
     ui.set_motion(false);
-    apply_hits(ui, model, hits, Vec::new(), catalog, "");
+    apply_hits(ui, model, hits, Vec::new(), catalog, "", SEARCH_PAGE);
     ui.set_motion(true);
     ui.invoke_reset();
     ui.show().ok();
@@ -856,6 +928,17 @@ fn publish_rows(model: &VecModel<Row>, rows: &[Row]) {
     }
 }
 
+fn hit_row(hit: &Hit, query: &str) -> Row {
+    let shown = search::shown_parts(&hit.title, &search::highlight_of(query));
+    Row {
+        kind: kind_name(hit).into(),
+        lead: shown.lead.into(),
+        hit: shown.hit.into(),
+        tail: shown.tail.into(),
+        detail: hit.detail.as_str().into(),
+    }
+}
+
 fn apply_hits(
     ui: &Launcher,
     model: &VecModel<Row>,
@@ -863,20 +946,9 @@ fn apply_hits(
     found: Vec<Hit>,
     catalog: &Catalog,
     query: &str,
+    limit: usize,
 ) {
-    let rows = found
-        .iter()
-        .map(|hit| {
-            let shown = search::shown_parts(&hit.title, &search::highlight_of(query));
-            Row {
-                kind: kind_name(hit).into(),
-                lead: shown.lead.into(),
-                hit: shown.hit.into(),
-                tail: shown.tail.into(),
-                detail: hit.detail.as_str().into(),
-            }
-        })
-        .collect::<Vec<_>>();
+    let rows = found.iter().map(|hit| hit_row(hit, query)).collect::<Vec<_>>();
     let unchanged = {
         let current = hits.borrow();
         current.len() == found.len()
@@ -896,9 +968,55 @@ fn apply_hits(
     if !unchanged {
         publish_rows(model, &rows);
         ui.set_selected(0);
+        ui.set_list_scroll(0.0);
+        ui.set_list_wheel(false);
         *hits.borrow_mut() = found;
     }
     let count = hits.borrow().len();
+    update_slots(ui, count);
+    ui.set_searching_more(false);
+    ui.set_has_more(
+        !ui.get_docked() && count >= limit && count < SEARCH_MAX && limit < SEARCH_MAX,
+    );
+    ui.set_index_done(catalog.is_done());
+    fit(ui);
+}
+
+fn apply_more_hits(
+    ui: &Launcher,
+    model: &VecModel<Row>,
+    hits: &RefCell<Vec<Hit>>,
+    found: Vec<Hit>,
+    catalog: &Catalog,
+    query: &str,
+    limit: usize,
+) {
+    let asked = found.len();
+    let mut known = std::collections::HashSet::new();
+    {
+        let current = hits.borrow();
+        for hit in current.iter() {
+            known.insert(hit.target.clone());
+        }
+    }
+    let mut added = 0usize;
+    for hit in found {
+        if !known.insert(hit.target.clone()) {
+            continue;
+        }
+        model.push(hit_row(&hit, query));
+        hits.borrow_mut().push(hit);
+        added += 1;
+    }
+    let count = hits.borrow().len();
+    update_slots(ui, count);
+    ui.set_searching_more(false);
+    ui.set_has_more(added > 0 && asked >= limit && count < SEARCH_MAX);
+    ui.set_index_done(catalog.is_done());
+    fit(ui);
+}
+
+fn update_slots(ui: &Launcher, count: usize) {
     let slots = if ui.get_docked() {
         let cap = if ui.get_save_dialog() {
             platform::save_slot_limit(ui.window().scale_factor())
@@ -914,8 +1032,6 @@ fn apply_hits(
     if ui.get_slots() != slots {
         ui.set_slots(slots);
     }
-    ui.set_index_done(catalog.is_done());
-    fit(ui);
 }
 
 fn window_size(ui: &Launcher) -> (f32, f32) {

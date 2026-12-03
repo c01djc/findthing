@@ -202,6 +202,7 @@ component ResultRows inherits VerticalLayout {
     callback choose(int);
     callback context-menu(int);
     callback wheeled(length);
+    callback hover(int);
 
     spacing: root.row-gap;
 
@@ -223,7 +224,7 @@ component ResultRows inherits VerticalLayout {
         height: root.row-h;
         border-radius: root.row-radius;
         background: lifted ? root.select-bg : transparent;
-        property <bool> lifted: index == root.selected || (area.has-hover && !root.gliding);
+        property <bool> lifted: index == root.selected;
         property <length> title-size: root.shortcut ? 14px : root.ledger ? (lifted ? 18px : 14px) : (lifted ? 20px : 15px);
         property <length> detail-size: lifted ? 15px : 12px;
         animate background, title-size, detail-size { duration: root.gliding ? 0ms : 160ms; easing: ease-out; }
@@ -235,6 +236,11 @@ component ResultRows inherits VerticalLayout {
             scroll-event(event) => {
                 root.wheeled(event.delta-y);
                 accept
+            }
+            changed has-hover => {
+                if self.has-hover && !root.gliding && root.selected != index {
+                    root.hover(index);
+                }
             }
             clicked => {
                 root.choose(index);
@@ -336,114 +342,6 @@ component ResultRows inherits VerticalLayout {
     }
 }
 
-component ResultScroller inherits Flickable {
-    in property <[Row]> rows;
-    in property <int> selected;
-    in property <bool> on-dark;
-    in property <bool> ledger;
-    in property <color> title-color;
-    in property <color> hit-color;
-    in property <color> detail-color;
-    in property <color> select-title;
-    in property <color> select-detail;
-    in property <color> select-bg;
-    in property <color> hover-bg;
-    in property <length> row-h: 48px;
-    in property <length> row-radius: 12px;
-    in property <bool> shortcut: false;
-    in property <int> limit: 8;
-    in property <float> fade: 1;
-    callback choose(int);
-    callback context-menu(int);
-    callback wheeled(length);
-
-    opacity: fade;
-    property <length> gap: root.shortcut ? 0px : 2px;
-    property <int> shown: min(root.rows.length, root.limit);
-    property <length> content: root.rows.length <= 0 ? 0px : root.rows.length * root.row-h + (root.rows.length - 1) * root.gap;
-    property <length> view: root.shown <= 0 ? 0px : root.shown * root.row-h + (root.shown - 1) * root.gap;
-    property <length> item-y: root.selected * (root.row-h + root.gap);
-    in-out property <length> scroll-y: 0;
-    in-out property <bool> from-wheel: false;
-    property <length> shown-y: 0px;
-    property <duration> glide-for: 0ms;
-    property <bool> gliding: root.shown-y != root.scroll-y;
-    animate shown-y { duration: root.glide-for; easing: ease-out; }
-
-    width: 100%;
-    height: root.view;
-    content-width: self.width;
-    content-height: self.height;
-    interactive: false;
-
-    changed scroll-y => {
-        if root.from-wheel {
-            root.glide-for = 160ms;
-            root.from-wheel = false;
-        } else {
-            root.glide-for = 0ms;
-        }
-        root.shown-y = root.scroll-y;
-    }
-
-    changed selected => {
-        root.reveal();
-    }
-
-    public function scroll-by(delta: length) {
-        if root.rows.length <= root.shown {
-            return;
-        }
-        root.from-wheel = true;
-        root.scroll-y = max(0px, min(root.scroll-y - delta, max(root.content - root.height, 0px)));
-    }
-
-    function reveal() {
-        root.from-wheel = false;
-        if root.rows.length == 0 {
-            root.scroll-y = 0px;
-            return;
-        }
-        if root.item-y < root.scroll-y {
-            root.scroll-y = root.item-y;
-        } else if root.item-y + root.row-h > root.scroll-y + root.height {
-            root.scroll-y = root.item-y + root.row-h - root.height;
-        }
-        root.scroll-y = max(0px, min(root.scroll-y, max(root.content - root.height, 0px)));
-    }
-
-    ResultRows {
-        y: -root.shown-y;
-        width: parent.width;
-        height: max(root.content, root.height);
-        rows: root.rows;
-        selected: root.selected;
-        on-dark: root.on-dark;
-        ledger: root.ledger;
-        title-color: root.title-color;
-        hit-color: root.hit-color;
-        detail-color: root.detail-color;
-        select-title: root.select-title;
-        select-detail: root.select-detail;
-        select-bg: root.select-bg;
-        hover-bg: root.hover-bg;
-        row-h: root.row-h;
-        row-radius: root.row-radius;
-        shortcut: root.shortcut;
-        row-gap: root.gap;
-        gliding: root.gliding;
-        choose(index) => {
-            root.choose(index);
-        }
-        context-menu(index) => {
-            root.context-menu(index);
-        }
-        wheeled(delta) => {
-            root.scroll-by(delta);
-        }
-    }
-}
-
 component IndexRing inherits Rectangle {
     in property <color> mark;
     in property <color> rest;
@@ -468,6 +366,225 @@ component IndexRing inherits Rectangle {
         x: root.ox + 4.5px * cos(i * 45deg - 90deg) - 1.5px;
         y: root.oy + 4.5px * sin(i * 45deg - 90deg) - 1.5px;
         background: i == root.step ? root.mark : root.rest;
+    }
+}
+
+component ResultScroller inherits Flickable {
+    in property <[Row]> rows;
+    in property <int> selected;
+    in property <bool> on-dark;
+    in property <bool> ledger;
+    in property <color> title-color;
+    in property <color> hit-color;
+    in property <color> detail-color;
+    in property <color> select-title;
+    in property <color> select-detail;
+    in property <color> select-bg;
+    in property <color> hover-bg;
+    in property <length> row-h: 48px;
+    in property <length> row-radius: 12px;
+    in property <bool> shortcut: false;
+    in property <int> limit: 8;
+    in property <float> fade: 1;
+    in property <bool> has-more: false;
+    in property <bool> searching-more: false;
+    callback choose(int);
+    callback context-menu(int);
+    callback wheeled(length);
+    callback load-more();
+    callback hover(int);
+
+    opacity: fade;
+    property <length> gap: root.shortcut ? 0px : 2px;
+    property <int> shown: min(root.rows.length, root.limit);
+    property <length> foot: root.searching-more || root.has-more ? 28px : 0px;
+    property <length> rows-h: root.rows.length <= 0 ? 0px : root.rows.length * root.row-h + (root.rows.length - 1) * root.gap;
+    property <length> content: root.rows-h + root.foot;
+    property <length> view: root.shown <= 0 ? 0px : root.shown * root.row-h + (root.shown - 1) * root.gap;
+    property <length> item-y: root.selected * (root.row-h + root.gap);
+    in-out property <length> scroll-y: 0;
+    in-out property <bool> from-wheel: false;
+    property <length> shown-y: 0px;
+    property <duration> glide-for: 0ms;
+    property <bool> gliding: root.shown-y != root.scroll-y;
+    animate shown-y { duration: root.glide-for; easing: ease-out; }
+    property <bool> scrollable: root.content > root.height + 1px;
+    property <length> span: max(root.content - root.height, 1px);
+    property <length> thumb-h: max(28px, root.height * root.height / max(root.content, 1px));
+    property <length> thumb-y: root.scrollable ? root.shown-y * (root.height - root.thumb-h) / root.span : 0px;
+    property <color> rail: root.on-dark ? #f4f0e618 : #17203312;
+    property <color> thumb: root.on-dark ? #f4f0e655 : #17203333;
+
+    width: 100%;
+    height: root.view;
+    content-width: self.width;
+    content-height: self.height;
+    interactive: false;
+
+    changed scroll-y => {
+        if root.from-wheel {
+            root.glide-for = 160ms;
+            root.from-wheel = false;
+        } else {
+            root.glide-for = 0ms;
+        }
+        root.shown-y = root.scroll-y;
+        root.maybe-more();
+    }
+
+    changed selected => {
+        root.reveal();
+    }
+
+    changed has-more => {
+        root.maybe-more();
+    }
+
+    changed searching-more => {
+        if !root.searching-more {
+            root.maybe-more();
+        }
+    }
+
+    public function scroll-by(delta: length) {
+        if root.content <= root.height {
+            root.maybe-more();
+            return;
+        }
+        root.from-wheel = true;
+        root.scroll-y = max(0px, min(root.scroll-y - delta, max(root.content - root.height, 0px)));
+    }
+
+    function maybe-more() {
+        if !root.has-more || root.searching-more {
+            return;
+        }
+        if root.content <= root.height || root.scroll-y >= max(root.content - root.height - 4px, 0px) {
+            root.load-more();
+        }
+    }
+
+    function reveal() {
+        root.from-wheel = false;
+        if root.rows.length == 0 {
+            root.scroll-y = 0px;
+            return;
+        }
+        if root.item-y < root.scroll-y {
+            root.scroll-y = root.item-y;
+        } else if root.item-y + root.row-h > root.scroll-y + root.height {
+            root.scroll-y = root.item-y + root.row-h - root.height;
+        }
+        root.scroll-y = max(0px, min(root.scroll-y, max(root.content - root.height, 0px)));
+    }
+
+    Rectangle {
+        y: -root.shown-y;
+        width: parent.width;
+        height: max(root.content, root.height);
+
+        ResultRows {
+            width: parent.width;
+            height: max(root.rows-h, root.height - root.foot);
+            rows: root.rows;
+            selected: root.selected;
+            on-dark: root.on-dark;
+            ledger: root.ledger;
+            title-color: root.title-color;
+            hit-color: root.hit-color;
+            detail-color: root.detail-color;
+            select-title: root.select-title;
+            select-detail: root.select-detail;
+            select-bg: root.select-bg;
+            hover-bg: root.hover-bg;
+            row-h: root.row-h;
+            row-radius: root.row-radius;
+            shortcut: root.shortcut;
+            row-gap: root.gap;
+            gliding: root.gliding;
+            choose(index) => {
+                root.choose(index);
+            }
+            context-menu(index) => {
+                root.context-menu(index);
+            }
+            wheeled(delta) => {
+                root.scroll-by(delta);
+            }
+            hover(index) => {
+                root.hover(index);
+            }
+        }
+
+        if root.foot > 0px: Rectangle {
+            y: root.rows-h;
+            width: parent.width;
+            height: root.foot;
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                scroll-event(event) => {
+                    root.scroll-by(event.delta-y);
+                    accept
+                }
+            }
+            HorizontalLayout {
+                padding-left: 16px;
+                spacing: 8px;
+                alignment: start;
+                IndexRing {
+                    mark: root.hit-color;
+                    rest: root.on-dark ? #f4f0e655 : #17203329;
+                }
+                Text {
+                    text: root.searching-more ? "继续搜索…" : "继续下滑加载";
+                    font-size: 12px;
+                    color: root.detail-color;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    if root.scrollable: Rectangle {
+        x: parent.width - 7px;
+        y: 2px;
+        width: 3px;
+        height: parent.height - 4px;
+        border-radius: 1.5px;
+        background: root.rail;
+
+        thumb-bar := Rectangle {
+            y: min(root.thumb-y, parent.height - root.thumb-h);
+            width: parent.width;
+            height: min(root.thumb-h, parent.height);
+            border-radius: 1.5px;
+            background: root.thumb;
+        }
+
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            mouse-cursor: pointer;
+            property <length> grab: 0px;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    grab = self.mouse-y - thumb-bar.y;
+                    root.from-wheel = false;
+                    root.scroll-y = root.span * max(0px, min(self.mouse-y - grab, parent.height - root.thumb-h)) / max(parent.height - root.thumb-h, 1px);
+                }
+            }
+            moved => {
+                if self.pressed {
+                    root.from-wheel = false;
+                    root.scroll-y = root.span * max(0px, min(self.mouse-y - grab, parent.height - root.thumb-h)) / max(parent.height - root.thumb-h, 1px);
+                }
+            }
+            scroll-event(event) => {
+                root.scroll-by(event.delta-y);
+                accept
+            }
+        }
     }
 }
 
@@ -593,6 +710,8 @@ export component Launcher inherits Window {
     in property <[string]> summon-keys: ["Ctrl"];
     in property <bool> summon-double: true;
     in property <bool> index-done: false;
+    in property <bool> has-more: false;
+    in property <bool> searching-more: false;
     property <length> index-box: !index-done ? (query == "" && composing == "" ? 196px : 70px) : 0px;
     property <length> index-pad: index-box == 0px ? 0px : index-box + 10px;
     in property <bool> capturing: false;
@@ -655,6 +774,7 @@ export component Launcher inherits Window {
     callback menu-pick(int);
 
     callback query-changed(string);
+    callback load-more();
     callback submitted(int, bool);
     callback dismissed();
     callback nudge(int);
@@ -724,7 +844,8 @@ export component Launcher inherits Window {
 
     in-out property <length> list-scroll: 0;
     in-out property <bool> list-wheel: false;
-    property <length> list-span: root.rows.length <= 8 ? 0px : (root.rows.length - 8) * (root.row-h + 2px);
+    property <length> list-foot: !root.docked && (root.searching-more || root.has-more) ? 28px : 0px;
+    property <length> list-span: root.rows.length <= 8 ? root.list-foot : (root.rows.length - 8) * (root.row-h + 2px) + root.list-foot;
     // After a wheel tick, ignore hover retargets briefly so rows sliding
     // under the cursor do not hammer Explorer via jump().
     in-out property <int> dock-quiet: 0;
@@ -1166,6 +1287,8 @@ export component Launcher inherits Window {
                         scroll-y <=> root.list-scroll;
                         from-wheel <=> root.list-wheel;
                         fade: root.list-in;
+                        has-more: root.has-more;
+                        searching-more: root.searching-more;
                         choose(index) => {
                             root.selected = index;
                             root.submitted(index, false);
@@ -1176,6 +1299,12 @@ export component Launcher inherits Window {
                         }
                         wheeled(delta) => {
                             root.scroll-results(delta);
+                        }
+                        load-more => {
+                            root.load-more();
+                        }
+                        hover(index) => {
+                            root.selected = index;
                         }
                     }
                     HintBar {
@@ -1204,6 +1333,8 @@ export component Launcher inherits Window {
                 scroll-y <=> root.list-scroll;
                 from-wheel <=> root.list-wheel;
                 fade: root.list-in;
+                has-more: root.has-more;
+                searching-more: root.searching-more;
                 choose(index) => {
                     root.selected = index;
                     root.submitted(index, false);
@@ -1214,6 +1345,12 @@ export component Launcher inherits Window {
                 }
                 wheeled(delta) => {
                     root.scroll-results(delta);
+                }
+                load-more => {
+                    root.load-more();
+                }
+                hover(index) => {
+                    root.selected = index;
                 }
             }
 
