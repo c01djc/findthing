@@ -10,6 +10,15 @@ Windows 上的轻量文件搜索：文件名即时检索、文件夹内定位、
 
 Windows x64 可执行文件：[Releases](https://github.com/c01djc/findthing/releases/latest) 里下载 `findthing.exe`，直接运行即可。
 
+## 更新说明
+
+完整说明见 [Releases](https://github.com/c01djc/findthing/releases)。最近一版：
+
+**0.1.1**
+- 搜索结果滑到底会继续往后搜，并接到现有列表下面
+- 鼠标移到某行时，选中底色跟着走
+- 结果列表右侧加了浅色细滚动条
+
 ## 要求
 
 - Windows 10 / 11（x64）
