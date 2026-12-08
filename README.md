@@ -14,6 +14,9 @@ Windows x64 可执行文件：[Releases](https://github.com/c01djc/findthing/rel
 
 完整说明见 [Releases](https://github.com/c01djc/findthing/releases)。最近一版：
 
+**0.1.3**
+- 输入 `hosts` 可提权打开系统 hosts，方便改本机域名解析
+
 **0.1.2**
 - 应用、文件夹排在普通文件前面，图片/媒体靠后
 - 以前打开过的结果优先显示

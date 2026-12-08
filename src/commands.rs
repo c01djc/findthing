@@ -83,6 +83,12 @@ const SPECS: &[Spec] = &[
         aliases: &["设备管理器", "devmgmt", "devices"],
         guide: "打开设备管理器，查看和管理这台电脑的硬件。",
     },
+    Spec {
+        id: "hosts",
+        title: "Hosts",
+        aliases: &["hosts", "host", "主机"],
+        guide: "以管理员打开 hosts，用来改本机域名解析。",
+    },
 ];
 
 const SUGGEST: &[&str] = &["wt", "cmd", "powershell", "env"];
@@ -145,6 +151,7 @@ pub fn run(id: &str, cwd: Option<&Path>) -> bool {
         "snip" => Command::new("explorer").arg("ms-screenclip:").spawn().is_ok(),
         "control" => spawn(Command::new("control")),
         "devices" => crate::platform::open_device_manager(),
+        "hosts" => crate::platform::open_hosts(),
         _ => false,
     }
 }

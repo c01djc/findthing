@@ -667,6 +667,17 @@ mod tests {
     }
 
     #[test]
+    fn hosts_command_matches_and_ranks_first() {
+        let mut index = Index::default();
+        let drive = index.push(u32::MAX, "C:", true);
+        index.push(drive, "hosts.bak", false);
+        let hits = ask(&index, "hosts");
+        assert_eq!(hits[0].title, "Hosts");
+        assert_eq!(hits[0].kind, Kind::Command);
+        assert_eq!(hits[0].target, "hosts");
+    }
+
+    #[test]
     fn a_letter_near_the_end_does_not_crash() {
         let mut index = Index::default();
         let drive = index.push(u32::MAX, "C:", true);

@@ -1184,6 +1184,43 @@ pub fn open_device_manager() -> bool {
     code.0 as usize > 32
 }
 
+/// Open the system hosts file in Notepad with elevation so it can be saved.
+pub fn open_hosts() -> bool {
+    let hosts = hosts_path();
+    if !hosts.is_file() {
+        return false;
+    }
+    let mut system = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+    system.push("System32");
+    let notepad = wide(&system.join("notepad.exe").to_string_lossy());
+    let params = wide(&format!("\"{}\"", hosts.display()));
+    let operation = wide("runas");
+    let code = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(operation.as_ptr()),
+            PCWSTR(notepad.as_ptr()),
+            PCWSTR(params.as_ptr()),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    code.0 as usize > 32
+}
+
+fn hosts_path() -> std::path::PathBuf {
+    let mut path = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+    path.push("System32");
+    path.push("drivers");
+    path.push("etc");
+    path.push("hosts");
+    path
+}
+
 pub fn reveal(path: &str) -> bool {
     Command::new("explorer")
         .arg(format!("/select,{path}"))
