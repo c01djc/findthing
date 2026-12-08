@@ -600,6 +600,8 @@ component MenuItem inherits Rectangle {
     background: area.has-hover ? hover : transparent;
     animate background { duration: 120ms; easing: ease-out; }
     area := TouchArea {
+        width: 100%;
+        height: 100%;
         mouse-cursor: pointer;
         scroll-event(event) => {
             accept
@@ -758,7 +760,9 @@ export component Launcher inherits Window {
     property <length> target-h: (docked ? (save-dialog ? (40px + slots * 32px) : (74px + slots * 32px)) : theme == "field" ? (slots == 0 ? 116px : 164px + slots * 50px) : theme == "split" ? (slots == 0 ? 90px : 148px + slots * 50px) : theme == "ledger" ? (slots == 0 ? 126px : 164px + slots * 38px) : (slots == 0 ? 156px : 204px + slots * 50px)) + miss-h;
     property <length> body-h: target-h;
     animate body-h { duration: motion ? 160ms : 0ms; easing: ease-out; }
-    out property <length> win-h: body-h;
+    property <length> menu-h: menu-command ? 80px : 304px;
+    // Keep enough room so the context menu is never clipped by the window edge.
+    out property <length> win-h: max(body-h, menu-open ? menu-y * 1px + menu-h + 12px : 0px, menu-open ? menu-h + 24px : 0px);
     in-out property <bool> motion: true;
     in-out property <float> reveal: 0;
     in-out property <bool> closing: false;
@@ -1050,7 +1054,7 @@ export component Launcher inherits Window {
             width: parent.width - 28px;
             height: root.docked ? 0px : parent.height - 24px;
             border-radius: root.ledger ? 16px : (root.split ? 0px : 22px);
-            clip: !root.split;
+            clip: !root.split && !root.menu-open;
             background: root.split ? transparent : (root.dark ? root.ink : root.paper);
             border-width: root.split ? 0px : 1px;
             border-color: root.dark ? #f4f0e614 : #17203312;
@@ -1362,6 +1366,7 @@ export component Launcher inherits Window {
             }
         }
         }
+        }
 
         TouchArea {
             width: 100%;
@@ -1377,16 +1382,19 @@ export component Launcher inherits Window {
             }
         }
 
-        Rectangle {
-            property <length> anchor-x: root.menu-x * 1px - 14px;
-            property <length> anchor-y: root.menu-y * 1px - 10px - (1 - root.reveal) * 8px;
+        if root.menu-open || root.menu-show > 0.01: Rectangle {
+            property <length> menu-h: root.menu-command ? 80px : 304px;
+            property <length> anchor-x: root.menu-x * 1px;
+            property <length> anchor-y: root.menu-y * 1px;
             property <length> item-radius: max(root.search-radius - 6px, 6px);
-            property <length> place-y: anchor-y + self.height > parent.height - 8px ? max(anchor-y - self.height, 8px) : anchor-y;
-            x: min(max(anchor-x, 8px), parent.width - self.width - 8px);
-            y: min(max(place-y, 8px), parent.height - self.height - 8px) + (1 - root.menu-show) * 6px;
+            property <length> room-below: parent.height - anchor-y - 10px;
+            property <length> room-above: anchor-y - 10px;
+            property <length> place-y: room-below >= menu-h ? anchor-y : (room-above >= menu-h ? anchor-y - menu-h : min(max(10px, parent.height - menu-h - 10px), anchor-y));
+            x: min(max(anchor-x, 10px), max(parent.width - self.width - 10px, 10px));
+            y: min(max(place-y, 10px), max(parent.height - menu-h - 10px, 10px)) + (1 - root.menu-show) * 6px;
             width: 188px;
-            height: root.menu-command ? 80px : 304px;
-            visible: root.menu-open || root.menu-show > 0.01;
+            height: menu-h;
+            z: 40;
             opacity: root.menu-show;
             border-radius: root.search-radius;
             background: root.split ? root.paper : (root.dark ? #243044 : root.cream);
@@ -1395,14 +1403,6 @@ export component Launcher inherits Window {
             drop-shadow-blur: 16px;
             drop-shadow-color: #17203328;
             drop-shadow-offset-y: 6px;
-
-            TouchArea {
-                width: 100%;
-                height: 100%;
-                scroll-event(event) => {
-                    accept
-                }
-            }
 
             VerticalLayout {
                 padding: 6px;
@@ -1493,8 +1493,6 @@ export component Launcher inherits Window {
                 }
             }
         }
-        }
-    }
 
     Rectangle {
         x: root.docked ? (root.save-dialog ? 0px : 14px) : -4000px;
@@ -1765,6 +1763,7 @@ export component Launcher inherits Window {
         }
     }
 
+    }
     }
 }
 

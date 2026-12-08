@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::path::Path;
 
 use crate::apps;
 use crate::commands;
@@ -13,27 +14,43 @@ pub struct Recents {
 impl Recents {
     pub fn load() -> Self {
         let text = std::fs::read_to_string(recent_path()).unwrap_or_default();
-        let paths = text.lines().map(str::trim).filter(|line| !line.is_empty()).take(32).map(str::to_string).collect();
+        let mut paths = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .filter(|line| target_alive(line))
+            .take(48)
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        paths.truncate(48);
+        let _ = std::fs::write(recent_path(), paths.join("\n"));
         Self {
             paths: std::sync::Mutex::new(paths),
         }
     }
 
     pub fn remember(&self, path: &str) {
-        if path.is_empty() {
+        if path.is_empty() || !target_alive(path) {
             return;
         }
         let mut paths = self.paths.lock().unwrap_or_else(|err| err.into_inner());
         paths.retain(|saved| !saved.eq_ignore_ascii_case(path));
         paths.insert(0, path.to_string());
-        paths.truncate(32);
+        paths.truncate(48);
         let body = paths.join("\n");
         drop(paths);
         let _ = std::fs::write(recent_path(), body);
     }
 
     pub fn snapshot(&self) -> Vec<String> {
-        self.paths.lock().unwrap_or_else(|err| err.into_inner()).clone()
+        let mut paths = self.paths.lock().unwrap_or_else(|err| err.into_inner());
+        let before = paths.len();
+        paths.retain(|path| target_alive(path));
+        if paths.len() != before {
+            let body = paths.join("\n");
+            let _ = std::fs::write(recent_path(), body);
+        }
+        paths.clone()
     }
 }
 
@@ -47,6 +64,8 @@ pub fn query(index: &Index, raw: &str, limit: usize, folder: &str, recent: &[Str
     } else {
         parsed.name.clone()
     };
+    // Pull extra candidates so missing-on-disk rows can be dropped without short lists.
+    let pool = limit.saturating_mul(3).max(limit);
 
     let mut best: BinaryHeap<Reverse<(i32, u32)>> = BinaryHeap::new();
     let prefixes = index.prefix_ids(&visit);
@@ -56,40 +75,43 @@ pub fn query(index: &Index, raw: &str, limit: usize, folder: &str, recent: &[Str
         if let Some(ids) = prefixes {
             for &id in ids {
                 if let Some((len, dir)) = index.brief(id) {
-                    push_best(&mut best, score_one(len, true, dir), id, limit);
+                    push_best(&mut best, score_one(len, true, dir), id, pool);
                 }
             }
         }
     } else if let Some(ids) = prefixes {
         for &id in ids {
-            consider(index, id, &parsed, &visit, &mut best, limit, true, false);
+            consider(index, id, &parsed, &visit, &mut best, pool, true, false);
         }
     }
     // A name that starts with the query always outranks one that only contains it.
     // Once the list is full of those, the rest of the disk does not need to be scored.
     let prefixes_done = prefixes.is_some();
-    let skip_contains = prefixes_done && best.len() >= limit && worst_score(&best) >= PREFIX_FLOOR;
+    let skip_contains = prefixes_done && best.len() >= pool && worst_score(&best) >= PREFIX_FLOOR;
     if !skip_contains && one_letter {
         index.visit_matches(&visit, |id| {
             if let Some((len, dir)) = index.brief(id) {
-                push_best(&mut best, score_one(len, false, dir), id, limit);
+                push_best(&mut best, score_one(len, false, dir), id, pool);
             }
         });
     } else if !skip_contains {
         index.visit_matches(&visit, |id| {
-            consider(index, id, &parsed, &visit, &mut best, limit, false, prefixes_done);
+            consider(index, id, &parsed, &visit, &mut best, pool, false, prefixes_done);
         });
     }
 
     let mut hits: Vec<(i32, Hit)> = best
         .into_iter()
-        .map(|Reverse((score, id))| {
+        .filter_map(|Reverse((score, id))| {
             let kind = if index.is_dir(id) { Kind::Dir } else { Kind::File };
             let title = index.name(id).to_string();
             let path = index.path(id);
-            let score = score + folder_bonus(folder, &path) + recent_bonus(recent, &path);
+            if !target_alive(&path) {
+                return None;
+            }
+            let score = score + folder_bonus(folder, &path);
             let detail = parent_path(&path);
-            (
+            Some((
                 score,
                 Hit {
                     kind,
@@ -97,7 +119,7 @@ pub fn query(index: &Index, raw: &str, limit: usize, folder: &str, recent: &[Str
                     detail,
                     target: path,
                 },
-            )
+            ))
         })
         .collect();
 
@@ -105,10 +127,17 @@ pub fn query(index: &Index, raw: &str, limit: usize, folder: &str, recent: &[Str
         hits.extend(commands::matching(&parsed.name));
         hits.extend(apps::matching(&parsed.name));
     }
-    // Apps and ordinary files stay ahead of folders; pictures and media sink.
+    hits.retain(|(_, hit)| hit_alive(hit));
+    for (score, hit) in &mut hits {
+        if hit.kind != Kind::Command {
+            *score += recent_bonus(recent, &hit.target);
+        }
+    }
+    // Previously opened items float first, then type, then score.
     hits.sort_by(|a, b| {
-        type_tier(&b.1)
-            .cmp(&type_tier(&a.1))
+        recent_rank(recent, &b.1.target)
+            .cmp(&recent_rank(recent, &a.1.target))
+            .then_with(|| type_tier(&b.1).cmp(&type_tier(&a.1)))
             .then_with(|| b.0.cmp(&a.0))
             .then_with(|| a.1.title.len().cmp(&b.1.title.len()))
     });
@@ -125,30 +154,34 @@ pub fn folders(index: &Index, raw: &str, limit: usize) -> Vec<Hit> {
         name: name.to_string(),
         ext: None,
     };
+    let pool = limit.saturating_mul(3).max(limit);
     let mut best: BinaryHeap<Reverse<(i32, u32)>> = BinaryHeap::new();
     let prefixes = index.prefix_ids(name);
     if let Some(ids) = prefixes {
         for &id in ids {
             if index.is_dir(id) {
-                consider(index, id, &parsed, name, &mut best, limit, true, false);
+                consider(index, id, &parsed, name, &mut best, pool, true, false);
             }
         }
     }
     let prefixes_done = prefixes.is_some();
-    let skip_contains = prefixes_done && best.len() >= limit && worst_score(&best) >= PREFIX_FLOOR;
+    let skip_contains = prefixes_done && best.len() >= pool && worst_score(&best) >= PREFIX_FLOOR;
     if !skip_contains {
         index.visit_matches(name, |id| {
             if index.is_dir(id) {
-                consider(index, id, &parsed, name, &mut best, limit, false, prefixes_done);
+                consider(index, id, &parsed, name, &mut best, pool, false, prefixes_done);
             }
         });
     }
     let mut hits: Vec<(i32, Hit)> = best
         .into_iter()
-        .map(|Reverse((score, id))| {
+        .filter_map(|Reverse((score, id))| {
             let path = index.path(id);
+            if !target_alive(&path) {
+                return None;
+            }
             let detail = parent_path(&path);
-            (
+            Some((
                 score,
                 Hit {
                     kind: Kind::Dir,
@@ -156,12 +189,35 @@ pub fn folders(index: &Index, raw: &str, limit: usize) -> Vec<Hit> {
                     detail,
                     target: path,
                 },
-            )
+            ))
         })
         .collect();
     hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.len().cmp(&b.1.title.len())));
     hits.truncate(limit);
     hits.into_iter().map(|(_, hit)| hit).collect()
+}
+
+fn hit_alive(hit: &Hit) -> bool {
+    match hit.kind {
+        Kind::Command => true,
+        Kind::File | Kind::Dir => target_alive(&hit.target),
+    }
+}
+
+/// Skip deleted files/folders so stale index or recent entries do not mislead.
+fn target_alive(target: &str) -> bool {
+    if cfg!(test) {
+        return true;
+    }
+    let target = target.trim();
+    if target.is_empty() {
+        return false;
+    }
+    // shell: AppsFolder / shell: links are not plain filesystem paths.
+    if target.len() >= 6 && target.as_bytes()[..6].eq_ignore_ascii_case(b"shell:") {
+        return apps::shell_target_alive(target);
+    }
+    Path::new(target).exists()
 }
 
 pub fn highlight_of(raw: &str) -> String {
@@ -236,9 +292,20 @@ fn folder_bonus(folder: &str, path: &str) -> i32 {
 
 fn recent_bonus(recent: &[String], path: &str) -> i32 {
     match recent.iter().position(|saved| saved.eq_ignore_ascii_case(path)) {
-        Some(0) => 520,
-        Some(index) if index < 8 => 420,
-        Some(_) => 320,
+        Some(0) => 2400,
+        Some(index) if index < 8 => 1800,
+        Some(index) if index < 24 => 1200,
+        Some(_) => 800,
+        None => 0,
+    }
+}
+
+fn recent_rank(recent: &[String], path: &str) -> i8 {
+    match recent.iter().position(|saved| saved.eq_ignore_ascii_case(path)) {
+        Some(0) => 4,
+        Some(index) if index < 8 => 3,
+        Some(index) if index < 24 => 2,
+        Some(_) => 1,
         None => 0,
     }
 }
@@ -365,16 +432,16 @@ fn is_media_name(name: &str) -> bool {
 fn type_tier(hit: &Hit) -> i8 {
     match hit.kind {
         Kind::Command => 5,
-        Kind::Dir => 2,
         Kind::File if hit.detail == "应用" || is_app_name(&hit.title) => 4,
+        Kind::Dir => 3,
         Kind::File if is_media_name(&hit.title) => 0,
-        Kind::File => 3,
+        Kind::File => 2,
     }
 }
 
 fn kind_score_bump(name: &str, dir: bool) -> i32 {
     if dir {
-        20
+        60
     } else if name.is_empty() {
         50
     } else if is_media_name(name) {
@@ -566,7 +633,7 @@ mod tests {
     }
 
     #[test]
-    fn apps_and_files_outrank_folders_and_pictures() {
+    fn apps_and_folders_outrank_files_and_pictures() {
         let mut index = Index::default();
         let drive = index.push(u32::MAX, "D:", true);
         index.push(drive, "demo.png", false);
@@ -582,8 +649,8 @@ mod tests {
             titles,
             vec![
                 "demo.exe".to_string(),
-                "demo.docx".to_string(),
                 "demo".to_string(),
+                "demo.docx".to_string(),
                 "demo.png".to_string()
             ]
         );
@@ -683,8 +750,10 @@ mod tests {
         index.push(here, "笔记.txt", false);
         index.push(elsewhere, "笔记.txt", false);
         let recent = vec!["D:\\archive\\笔记.txt".to_string()];
+        // A previously opened path outranks the current folder match.
         let hits = query(&index, "笔记", 5, r"D:\desktop", &recent);
-        assert_eq!(hits[0].target, r"D:\desktop\笔记.txt");
+        assert_eq!(hits[0].target, r"D:\archive\笔记.txt");
+        assert_eq!(hits[1].target, r"D:\desktop\笔记.txt");
         let hits = query(&index, "笔记", 5, "", &recent);
         assert_eq!(hits[0].target, r"D:\archive\笔记.txt");
     }

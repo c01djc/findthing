@@ -41,6 +41,9 @@ pub fn matching(query: &str) -> Vec<(i32, Hit)> {
         if score <= 0 {
             continue;
         }
+        if !target_alive(&app.target) {
+            continue;
+        }
         found.push((
             score,
             Hit {
@@ -52,6 +55,37 @@ pub fn matching(query: &str) -> Vec<(i32, Hit)> {
         ));
     }
     found
+}
+
+pub fn shell_target_alive(target: &str) -> bool {
+    shell_parsing_alive(target)
+}
+
+fn target_alive(target: &str) -> bool {
+    if cfg!(test) {
+        return true;
+    }
+    let target = target.trim();
+    if target.is_empty() {
+        return false;
+    }
+    if target.len() >= 6 && target.as_bytes()[..6].eq_ignore_ascii_case(b"shell:") {
+        return shell_parsing_alive(target);
+    }
+    std::path::Path::new(target).exists()
+}
+
+fn shell_parsing_alive(target: &str) -> bool {
+    let wide: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
+    let mut root = std::ptr::null_mut();
+    if unsafe { SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut root, 0, None) }.is_err() {
+        return false;
+    }
+    let alive = !root.is_null();
+    if alive {
+        unsafe { CoTaskMemFree(Some(root as *const _)) };
+    }
+    alive
 }
 
 fn load() -> Vec<App> {

@@ -544,6 +544,9 @@ fn bind(ui: &Launcher, catalog: &Arc<Catalog>, recents: &Arc<search::Recents>) {
             }
             platform::ItemMenu::Reveal => {
                 if platform::reveal(&hit.target) {
+                    if matches!(hit.kind, Kind::File | Kind::Dir) {
+                        recents_menu.remember(&hit.target);
+                    }
                     hide_launcher(&ui);
                 } else {
                     ui.set_status("没有定位到文件夹".into());
@@ -738,7 +741,7 @@ fn activate(ui: &Launcher, index: i32, reveal: bool, recents: &search::Recents) 
         Kind::File | Kind::Dir => platform::open_path(&hit.target),
     };
     if opened {
-        if matches!(hit.kind, Kind::File | Kind::Dir) && !reveal {
+        if matches!(hit.kind, Kind::File | Kind::Dir) {
             recents.remember(&hit.target);
         }
         hide_launcher(ui);

@@ -14,6 +14,12 @@ Windows x64 可执行文件：[Releases](https://github.com/c01djc/findthing/rel
 
 完整说明见 [Releases](https://github.com/c01djc/findthing/releases)。最近一版：
 
+**0.1.2**
+- 应用、文件夹排在普通文件前面，图片/媒体靠后
+- 以前打开过的结果优先显示
+- 已删除的文件/文件夹/应用不再出现在结果里
+- 右键菜单可完整显示，菜单项可正常点击
+
 **0.1.1**
 - 搜索结果滑到底会继续往后搜，并接到现有列表下面
 - 鼠标移到某行时，选中底色跟着走
