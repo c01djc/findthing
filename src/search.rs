@@ -141,8 +141,90 @@ pub fn query(index: &Index, raw: &str, limit: usize, folder: &str, recent: &[Str
             .then_with(|| b.0.cmp(&a.0))
             .then_with(|| a.1.title.len().cmp(&b.1.title.len()))
     });
+    if let Some(path_hit) = typed_path_hit(raw) {
+        hits.retain(|(_, hit)| !hit.target.eq_ignore_ascii_case(&path_hit.target));
+        hits.insert(0, (i32::MAX / 2, path_hit));
+    }
     hits.truncate(limit);
     hits.into_iter().map(|(_, hit)| hit).collect()
+}
+
+/// Absolute path the user typed that already exists on disk.
+pub fn typed_path_hit(raw: &str) -> Option<Hit> {
+    let path = resolve_typed_path(raw)?;
+    let target = path.to_string_lossy().into_owned();
+    let dir = path.is_dir();
+    let title = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| target.clone());
+    let detail = if dir {
+        parent_path(&target)
+    } else {
+        file_size_or_parent(&path, &target)
+    };
+    Some(Hit {
+        kind: if dir { Kind::Dir } else { Kind::File },
+        title,
+        detail,
+        target,
+    })
+}
+
+fn resolve_typed_path(raw: &str) -> Option<std::path::PathBuf> {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    if trimmed.is_empty() || !looks_like_path(trimmed) {
+        return None;
+    }
+    let path = Path::new(trimmed);
+    if !path.is_absolute() {
+        return None;
+    }
+    if path.exists() {
+        Some(path.to_path_buf())
+    } else {
+        None
+    }
+}
+
+fn looks_like_path(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() >= 2 && bytes[0] == b'\\' && bytes[1] == b'\\' {
+        return true;
+    }
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+        return true;
+    }
+    false
+}
+
+fn file_size_or_parent(path: &Path, target: &str) -> String {
+    if let Ok(meta) = path.metadata() {
+        if !meta.is_dir() {
+            return format_size(meta.len());
+        }
+    }
+    parent_path(target)
+}
+
+fn format_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0usize;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} {}", UNITS[unit])
+    } else {
+        format!("{value:.0} {}", UNITS[unit])
+    }
 }
 
 pub fn folders(index: &Index, raw: &str, limit: usize) -> Vec<Hit> {
@@ -675,6 +757,37 @@ mod tests {
         assert_eq!(hits[0].title, "Hosts");
         assert_eq!(hits[0].kind, Kind::Command);
         assert_eq!(hits[0].target, "hosts");
+    }
+
+    #[test]
+    fn typed_absolute_folder_path_leads_the_list() {
+        let dir = std::env::temp_dir().join("findthing-typed-path-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let typed = dir.to_string_lossy().into_owned();
+        let mut index = Index::default();
+        let drive = index.push(u32::MAX, "C:", true);
+        index.push(drive, "noise-path-name", false);
+        let hits = query(&index, &typed, 8, "", &[]);
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0].kind, Kind::Dir);
+        assert!(hits[0].target.eq_ignore_ascii_case(&typed));
+        assert!(typed_path_hit("not-a-path").is_none());
+        assert!(typed_path_hit("jdk").is_none());
+        assert!(typed_path_hit("hosts").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ordinary_queries_are_unchanged_when_not_a_path() {
+        let mut index = Index::default();
+        let drive = index.push(u32::MAX, "D:", true);
+        index.push(drive, "demo.docx", false);
+        index.push(drive, "demo", true);
+        let hits = ask(&index, "demo");
+        assert_eq!(hits[0].title, "demo");
+        assert!(hits.iter().all(|hit| !looks_like_path(&hit.title)));
+        assert!(typed_path_hit("demo").is_none());
+        assert!(typed_path_hit("D:demo").is_none());
     }
 
     #[test]

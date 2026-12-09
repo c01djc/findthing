@@ -14,6 +14,10 @@ Windows x64 可执行文件：[Releases](https://github.com/c01djc/findthing/rel
 
 完整说明见 [Releases](https://github.com/c01djc/findthing/releases)。最近一版：
 
+**0.1.5**
+- 输入已存在的绝对路径（如 `D:\JDK`）回车直接打开该路径，并置顶显示
+- 点列表里其他结果时不会被路径逻辑抢走
+
 **0.1.4**
 - 呼出时不再强制切成中文输入法，保持当前中/英文状态
 - 界面显示小版本号水印，方便确认当前版本

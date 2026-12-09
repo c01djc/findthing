@@ -1,6 +1,6 @@
 [package]
 name = "findthing"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 description = "Windows 文件搜索、文件夹内定位和命令引导"
 publish = false

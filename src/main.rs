@@ -458,6 +458,12 @@ fn bind(ui: &Launcher, catalog: &Arc<Catalog>, recents: &Arc<search::Recents>) {
             }
             return;
         }
+        if !ui.get_docked() {
+            let query = ui.get_query().to_string();
+            if try_open_typed_path(&ui, &query, index, reveal, &recents_open) {
+                return;
+            }
+        }
         activate(&ui, index, reveal, &recents_open);
     });
 
@@ -715,6 +721,56 @@ fn paint_summon(ui: &Launcher) {
     ui.set_summon_keys(Rc::new(VecModel::from(keys)).into());
 }
 
+fn try_open_typed_path(
+    ui: &Launcher,
+    query: &str,
+    index: i32,
+    reveal: bool,
+    recents: &search::Recents,
+) -> bool {
+    let Some(hit) = search::typed_path_hit(query) else {
+        return false;
+    };
+    // Prefer the typed path on Enter/first row, but never steal a click on another row.
+    let should_open = UI_STATE.with(|state| {
+        let state = state.borrow();
+        let Some(state) = state.as_ref() else {
+            return index <= 0;
+        };
+        let hits = state.hits.borrow();
+        if hits.is_empty() {
+            return true;
+        }
+        if let Some(row) = hits.get(index as usize) {
+            if row.target.eq_ignore_ascii_case(&hit.target) {
+                return true;
+            }
+        }
+        // Before search catches up, row 0 may still be an old fuzzy hit.
+        index == 0
+    });
+    if !should_open {
+        return false;
+    }
+    let opened = if reveal {
+        platform::reveal(&hit.target)
+    } else {
+        platform::open_path(&hit.target)
+    };
+    if opened {
+        recents.remember(&hit.target);
+        hide_launcher(ui);
+        true
+    } else {
+        ui.set_status(if hit.kind == Kind::Dir {
+            "没有进入这个文件夹".into()
+        } else {
+            "没有打开".into()
+        });
+        true
+    }
+}
+
 fn activate(ui: &Launcher, index: i32, reveal: bool, recents: &search::Recents) {
     let chosen = UI_STATE.with(|state| {
         let state = state.borrow();
@@ -725,6 +781,8 @@ fn activate(ui: &Launcher, index: i32, reveal: bool, recents: &search::Recents) 
         chosen
     });
     let Some(hit) = chosen else {
+        let query = ui.get_query().to_string();
+        let _ = try_open_typed_path(ui, &query, index, reveal, recents);
         return;
     };
     let opened = match hit.kind {
