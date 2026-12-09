@@ -27,11 +27,6 @@ use windows::Win32::Graphics::Gdi::{
     PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
-use windows::Win32::System::Variant::{VARIANT, VT_I4};
-use windows::Win32::UI::TextServices::{
-    ITfCompartmentMgr, ITfThreadMgr, CLSID_TF_ThreadMgr, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
-    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
-};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
@@ -44,16 +39,11 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows::Win32::UI::Input::Ime::{
-    ImmGetContext, ImmGetConversionStatus, ImmReleaseContext, ImmSetConversionStatus,
-    ImmSetOpenStatus, IME_CMODE_NATIVE, IME_CONVERSION_MODE, IME_SENTENCE_MODE,
-};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ActivateKeyboardLayout, GetAsyncKeyState, GetKeyboardLayout, GetKeyboardLayoutList, MapVirtualKeyW,
-    SendInput, SetFocus, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_KEYUP, KLF_SETFORPROCESS, MAPVK_VSC_TO_VK_EX, VIRTUAL_KEY, VK_BACK, VK_CONTROL,
-    VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RWIN, VK_SHIFT,
-    VK_SPACE,
+    GetAsyncKeyState, MapVirtualKeyW, SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD,
+    KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MAPVK_VSC_TO_VK_EX, VIRTUAL_KEY, VK_BACK,
+    VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RWIN,
+    VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::Shell::{
     ITaskbarList, SHBrowseForFolderW, SHFileOperationW, SHGetPathFromIDListW, ShellExecuteW,
@@ -79,7 +69,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNORMAL,
     SW_SHOWNOACTIVATE,
     TPM_BOTTOMALIGN, TPM_RIGHTALIGN, WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOW_EX_STYLE, WM_APP, WM_COMMAND,
-    WM_INPUTLANGCHANGEREQUEST, WM_LBUTTONUP, WM_NULL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_LBUTTONUP, WM_NULL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
     WM_SETICON, WM_TIMER,
     WNDCLASSEXW,
     WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
@@ -361,7 +351,6 @@ pub fn prepare_launcher(window: &slint::Window) {
             let _ = SetForegroundWindow(hwnd);
             let _ = SetFocus(Some(hwnd));
         }
-        prefer_chinese_input(window);
         if folder_synced() {
             return;
         }
@@ -479,91 +468,6 @@ fn key_stroke(vk: u16, up: bool) -> INPUT {
             },
         },
     }
-}
-
-pub fn prefer_chinese_input(window: &slint::Window) {
-    let Some(hwnd) = native_hwnd(window) else {
-        return;
-    };
-    unsafe {
-        let current = GetKeyboardLayout(0);
-        if !chinese_lang(current) {
-            let mut layouts = [HKL::default(); 32];
-            let count = GetKeyboardLayoutList(Some(&mut layouts));
-            if count > 0 && (count as usize) <= layouts.len() {
-                let listed = &layouts[..count as usize];
-                let chinese = listed
-                    .iter()
-                    .copied()
-                    .find(|layout| chinese_ime(*layout))
-                    .or_else(|| listed.iter().copied().find(|layout| chinese_lang(*layout)));
-                if let Some(layout) = chinese {
-                    let _ = PostMessageW(
-                        Some(hwnd),
-                        WM_INPUTLANGCHANGEREQUEST,
-                        WPARAM(0),
-                        LPARAM(layout.0 as isize),
-                    );
-                    let _ = ActivateKeyboardLayout(layout, KLF_SETFORPROCESS);
-                }
-            }
-        }
-        let context = ImmGetContext(hwnd);
-        if !context.0.is_null() {
-            let _ = ImmSetOpenStatus(context, true);
-            let mut conversion = IME_CONVERSION_MODE::default();
-            let mut sentence = IME_SENTENCE_MODE::default();
-            if ImmGetConversionStatus(context, Some(&mut conversion), Some(&mut sentence)).as_bool()
-            {
-                conversion |= IME_CMODE_NATIVE;
-                let _ = ImmSetConversionStatus(context, conversion, sentence);
-            }
-            let _ = ImmReleaseContext(hwnd, context);
-        }
-        set_pinyin_native();
-    }
-}
-
-fn set_pinyin_native() {
-    unsafe {
-        let Ok(manager) = CoCreateInstance::<_, ITfThreadMgr>(&CLSID_TF_ThreadMgr, None, CLSCTX_ALL) else {
-            return;
-        };
-        let Ok(client) = manager.Activate() else {
-            return;
-        };
-        let Ok(compartments) = manager.cast::<ITfCompartmentMgr>() else {
-            let _ = manager.Deactivate();
-            return;
-        };
-        let native = ime_mode(1);
-        if let Ok(open) = compartments.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) {
-            let _ = open.SetValue(client, &native);
-        }
-        if let Ok(mode) = compartments.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION) {
-            let _ = mode.SetValue(client, &native);
-        }
-        let _ = manager.Deactivate();
-    }
-}
-
-fn ime_mode(value: i32) -> VARIANT {
-    unsafe {
-        let mut variant = VARIANT::default();
-        let header = &mut *variant.Anonymous.Anonymous;
-        header.vt = VT_I4;
-        header.Anonymous.lVal = value;
-        variant
-    }
-}
-
-fn chinese_lang(layout: HKL) -> bool {
-    (layout.0 as usize as u32 & 0x3ff) == 0x04
-}
-
-fn chinese_ime(layout: HKL) -> bool {
-    let value = layout.0 as usize as u32;
-    chinese_lang(layout) && (value >> 16) != 0 && (value & 0xffff) == 0x0804
 }
 
 pub fn clicked_outside(window: &slint::Window) -> bool {

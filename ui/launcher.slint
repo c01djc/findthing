@@ -663,11 +663,19 @@ component HintBar inherits HorizontalLayout {
     in property <color> word;
     in property <[string]> summon-keys;
     in property <bool> summon-double: false;
+    in property <string> version: "";
     spacing: 16px;
     Guide { key-a: "Enter"; action: "打开"; on-dark: root.on-dark; word: root.word; }
     Guide { key-a: "Ctrl"; key-b: "Enter"; action: "定位"; on-dark: root.on-dark; word: root.word; }
     Guide { key-a: "Esc"; action: "关闭"; on-dark: root.on-dark; word: root.word; }
     Rectangle { horizontal-stretch: 1; }
+    if root.version != "": Text {
+        text: "v" + root.version;
+        font-size: 11px;
+        color: root.word;
+        opacity: 0.72;
+        vertical-alignment: center;
+    }
     HorizontalLayout {
         spacing: 5px;
         if root.summon-double: Text {
@@ -709,6 +717,7 @@ export component Launcher inherits Window {
     property <bool> list-motion: true;
     animate list-in { duration: list-motion ? 160ms : 0ms; easing: ease-out; }
     in property <string> status: "";
+    in property <string> app-version: "";
     in property <[string]> summon-keys: ["Ctrl"];
     in property <bool> summon-double: true;
     in property <bool> index-done: false;
@@ -1133,6 +1142,13 @@ export component Launcher inherits Window {
                         color: root.detail-color;
                         vertical-alignment: center;
                     }
+                    if root.status == "" && root.rows.length == 0 && root.app-version != "": Text {
+                        text: "v" + root.app-version;
+                        font-size: 11px;
+                        color: root.detail-color;
+                        opacity: 0.55;
+                        vertical-alignment: center;
+                    }
                 }
             }
 
@@ -1316,6 +1332,7 @@ export component Launcher inherits Window {
                         word: #5c6578;
                         summon-keys: root.summon-keys;
                         summon-double: root.summon-double;
+                        version: root.app-version;
                     }
                 }
             }
@@ -1363,6 +1380,7 @@ export component Launcher inherits Window {
                 word: root.detail-color;
                 summon-keys: root.summon-keys;
                 summon-double: root.summon-double;
+                version: root.app-version;
             }
         }
         }

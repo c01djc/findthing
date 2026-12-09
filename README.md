@@ -14,6 +14,11 @@ Windows x64 可执行文件：[Releases](https://github.com/c01djc/findthing/rel
 
 完整说明见 [Releases](https://github.com/c01djc/findthing/releases)。最近一版：
 
+**0.1.4**
+- 呼出时不再强制切成中文输入法，保持当前中/英文状态
+- 界面显示小版本号水印，方便确认当前版本
+- 再次呼出时清掉上次的错误提示；应用存活检测更稳
+
 **0.1.3**
 - 输入 `hosts` 可提权打开系统 hosts，方便改本机域名解析
 

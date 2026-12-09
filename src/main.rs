@@ -133,6 +133,7 @@ fn app_main() {
     let ui = Launcher::new().expect("创建窗口失败");
     let model: Rc<VecModel<Row>> = Rc::new(VecModel::default());
     ui.set_rows(model.clone().into());
+    ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     let hits: Rc<RefCell<Vec<Hit>>> = Rc::new(RefCell::new(Vec::new()));
 
     bind(&ui, &catalog, &recents);
@@ -195,7 +196,6 @@ fn app_main() {
                                 };
                                 platform::focus_launcher(ui.window());
                                 ui.invoke_arm_input();
-                                platform::prefer_chinese_input(ui.window());
                             });
                         }
                         platform::ShellEvent::Folder(generation) => {
@@ -211,7 +211,6 @@ fn app_main() {
                             if backs == 0 && keys.is_empty() {
                                 return;
                             }
-                            let arm_ime = opened || !ui.get_input_focused();
                             let weak = ui.as_weak();
                             slint::Timer::single_shot(std::time::Duration::from_millis(30), move || {
                                 let Some(ui) = weak.upgrade() else {
@@ -219,9 +218,6 @@ fn app_main() {
                                 };
                                 platform::focus_launcher(ui.window());
                                 ui.invoke_arm_input();
-                                if arm_ime {
-                                    platform::prefer_chinese_input(ui.window());
-                                }
                                 platform::replay_folder_input(backs, &keys);
                             });
                         }
@@ -705,7 +701,6 @@ fn keep_front(ui: &Launcher) {
     slint::Timer::single_shot(std::time::Duration::from_millis(80), move || {
         if let Some(ui) = weak.upgrade() {
             platform::raise_launcher(ui.window());
-            platform::prefer_chinese_input(ui.window());
         }
     });
 }
@@ -827,6 +822,7 @@ fn show_folder_launcher(ui: &Launcher, catalog: &Catalog, model: &VecModel<Row>,
     platform::extend_hold(900);
     ui.set_motion(false);
     ui.set_docked(true);
+    ui.set_status("".into());
     ui.set_save_dialog(platform::in_save_dialog());
     let scale = ui.window().scale_factor();
     if ui.get_save_dialog() {
@@ -855,7 +851,6 @@ fn show_folder_launcher(ui: &Launcher, catalog: &Catalog, model: &VecModel<Row>,
     platform::apply_window_icon(ui.window());
     platform::prepare_launcher(ui.window());
     ui.invoke_arm_input();
-    platform::prefer_chinese_input(ui.window());
     ui.invoke_play_in();
     keep_front(ui);
 }
@@ -866,6 +861,7 @@ fn show_launcher(ui: &Launcher, catalog: &Catalog, model: &VecModel<Row>, hits: 
     platform::end_folder_session();
     ui.set_motion(false);
     ui.set_docked(false);
+    ui.set_status("".into());
     ui.set_save_dialog(false);
     let folder = locate::foreground_folder()
         .map(|path| path.to_string_lossy().into_owned())
@@ -883,7 +879,6 @@ fn show_launcher(ui: &Launcher, catalog: &Catalog, model: &VecModel<Row>, hits: 
     platform::apply_window_icon(ui.window());
     platform::prepare_launcher(ui.window());
     ui.invoke_arm_input();
-    platform::prefer_chinese_input(ui.window());
     ui.invoke_play_in();
     keep_front(ui);
 }

@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
-    CLSIDFromString, CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED,
+    CLSIDFromString, CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Shell::Common::{ITEMIDLIST, STRRET};
 use windows::Win32::UI::Shell::{
@@ -76,10 +76,21 @@ fn target_alive(target: &str) -> bool {
 }
 
 fn shell_parsing_alive(target: &str) -> bool {
+    // Search runs off the UI thread; COM must be ready or Store apps vanish.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
     let wide: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
     let mut root = std::ptr::null_mut();
-    if unsafe { SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut root, 0, None) }.is_err() {
-        return false;
+    let parsed = unsafe { SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut root, 0, None) };
+    if parsed.is_err() {
+        // Avoid false negatives when the apartment is already STA.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        if unsafe { SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut root, 0, None) }.is_err() {
+            return true;
+        }
     }
     let alive = !root.is_null();
     if alive {
