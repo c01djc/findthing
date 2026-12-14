@@ -14,6 +14,11 @@ Windows x64 可执行文件：[Releases](https://github.com/c01djc/findthing/rel
 
 完整说明见 [Releases](https://github.com/c01djc/findthing/releases)。最近一版：
 
+**0.1.6**
+- 设置呼出快捷键时，搜索框实时显示按键胶囊（如 `Ctrl` + `K`）
+- 设置成功、取消、与其他软件冲突时给出明确提示（尽量猜测占用方，不会误判成自己）
+- 支持更多主键：字母、数字、F 键、方向键、符号键等
+
 **0.1.5**
 - 输入已存在的绝对路径（如 `D:\JDK`）回车直接打开该路径，并置顶显示
 - 点列表里其他结果时不会被路径逻辑抢走

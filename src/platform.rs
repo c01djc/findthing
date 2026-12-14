@@ -91,6 +91,7 @@ pub enum ShellEvent {
     Hide,
     Quit,
     Capture,
+    CapturePreview,
     CaptureDone,
     Theme,
     Folder(u64),
@@ -102,6 +103,7 @@ const MOD_ALT: u32 = 2;
 const MOD_SHIFT: u32 = 4;
 const MOD_WIN: u32 = 8;
 const HOTKEY_ID: i32 = 1;
+const HOTKEY_PROBE_ID: i32 = 91;
 const WIN_MOD_ALT: u32 = 0x0001;
 const WIN_MOD_CONTROL: u32 = 0x0002;
 const WIN_MOD_SHIFT: u32 = 0x0004;
@@ -146,7 +148,26 @@ static ACCEPT_INJECTED: AtomicBool = AtomicBool::new(false);
 static LAST_CTRL_UP: AtomicU32 = AtomicU32::new(0);
 static CTRL_AS_MOD: AtomicBool = AtomicBool::new(false);
 static CAPTURE: AtomicBool = AtomicBool::new(false);
+static CAPTURE_MSG: Mutex<Option<String>> = Mutex::new(None);
+static CAPTURE_UI: Mutex<CaptureUi> = Mutex::new(CaptureUi::empty());
 static LAUNCHER_FOCUSED: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Default)]
+pub struct CaptureUi {
+    pub keys: Vec<String>,
+    pub double: bool,
+    pub hint: String,
+}
+
+impl CaptureUi {
+    const fn empty() -> Self {
+        Self {
+            keys: Vec::new(),
+            double: false,
+            hint: String::new(),
+        }
+    }
+}
 static HOTKEY: Mutex<Hotkey> = Mutex::new(Hotkey::DoubleCtrl);
 static THEME: Mutex<Theme> = Mutex::new(Theme::Paper);
 static QUERY: Mutex<String> = Mutex::new(String::new());
@@ -195,7 +216,64 @@ pub fn set_launcher_visible(open: bool) {
 }
 
 pub fn cancel_capture() {
-    CAPTURE.store(false, Ordering::Relaxed);
+    if CAPTURE.swap(false, Ordering::Relaxed) {
+        // Capture unregisters the chord; put it back if the user bails out.
+        sync_registered_hotkey();
+        clear_capture_ui();
+    }
+}
+
+pub fn take_capture_message() -> Option<String> {
+    CAPTURE_MSG.lock().ok().and_then(|mut slot| slot.take())
+}
+
+pub fn capture_ui() -> CaptureUi {
+    CAPTURE_UI
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone()
+}
+
+pub fn clear_capture_ui() {
+    if let Ok(mut slot) = CAPTURE_UI.lock() {
+        *slot = CaptureUi::empty();
+    }
+}
+
+fn set_capture_message(text: impl Into<String>) {
+    if let Ok(mut slot) = CAPTURE_MSG.lock() {
+        *slot = Some(text.into());
+    }
+}
+
+fn set_capture_ui(keys: Vec<String>, double: bool, hint: impl Into<String>) {
+    if let Ok(mut slot) = CAPTURE_UI.lock() {
+        *slot = CaptureUi {
+            keys,
+            double,
+            hint: hint.into(),
+        };
+    }
+}
+
+fn publish_capture_preview(alt_down: bool, pressed: Option<u32>) {
+    let mods = held_mods(alt_down);
+    let mut keys = mod_key_names(mods);
+    if let Some(vk) = pressed {
+        let name = key_name(vk);
+        if keys.last().map(String::as_str) != Some(name.as_str()) {
+            keys.push(name);
+        }
+    }
+    let hint = if keys.is_empty() {
+        "按住 Ctrl / Alt / Shift / Win，再按字母、F 键、数字等".into()
+    } else if pressed.is_none() {
+        "再按字母 / F 键 / 数字 / Space 等完成，Esc 取消".into()
+    } else {
+        String::new()
+    };
+    set_capture_ui(keys, false, hint);
+    emit(ShellEvent::CapturePreview);
 }
 
 pub fn load_theme() {
@@ -1473,6 +1551,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, message: u32, wparam: WPARAM, lpa
             3 => {
                 release_registered_hotkey();
                 CAPTURE.store(true, Ordering::Relaxed);
+                set_capture_ui(
+                    Vec::new(),
+                    false,
+                    "按住 Ctrl / Alt / Shift / Win，再按其他键；或双击 Ctrl",
+                );
                 LAUNCHER_VISIBLE.store(true, Ordering::Relaxed);
                 emit(ShellEvent::Capture);
             }
@@ -2034,6 +2117,15 @@ fn on_ctrl_up(time: u32) {
         if current_hotkey() == Hotkey::DoubleCtrl {
             toggle_launcher();
         }
+        return;
+    }
+    if CAPTURE.load(Ordering::Relaxed) {
+        set_capture_ui(
+            vec!["Ctrl".into(), "Ctrl".into()],
+            true,
+            "再按一次 Ctrl 确认",
+        );
+        emit(ShellEvent::CapturePreview);
     }
 }
 
@@ -2086,24 +2178,48 @@ fn toggle_launcher() {
 
 fn capture_key(vk: u32, up: bool, time: u32, alt_down: bool) -> bool {
     if up {
-        if vk == VK_LCONTROL.0 as u32 || vk == VK_RCONTROL.0 as u32 {
+        if vk == VK_LCONTROL.0 as u32 || vk == VK_RCONTROL.0 as u32 || vk == VK_CONTROL.0 as u32 {
             on_ctrl_up(time);
+            return false;
+        }
+        if is_modifier(vk) {
+            publish_capture_preview(alt_down, None);
         }
         return false;
     }
     if vk == VK_ESCAPE.0 as u32 {
         CAPTURE.store(false, Ordering::Relaxed);
         sync_registered_hotkey();
+        set_capture_ui(Vec::new(), false, "已取消设置快捷键");
+        set_capture_message("已取消设置快捷键");
         emit(ShellEvent::CaptureDone);
         return true;
     }
     if is_modifier(vk) {
-        return false;
+        publish_capture_preview(alt_down, None);
+        return true;
+    }
+    if !is_hotkey_key(vk) {
+        set_capture_ui(
+            Vec::new(),
+            false,
+            "这个键不能作为呼出键，请换一个",
+        );
+        emit(ShellEvent::CapturePreview);
+        return true;
     }
     let mods = held_mods(alt_down);
     if mods == 0 {
-        return false;
+        // Show the key so users see it registered, but require a modifier.
+        set_capture_ui(
+            vec![key_name(vk)],
+            false,
+            "请先按住 Ctrl / Alt / Shift / Win，再按该键",
+        );
+        emit(ShellEvent::CapturePreview);
+        return true;
     }
+    publish_capture_preview(alt_down, Some(vk));
     store_hotkey(Hotkey::Chord(mods, vk));
     true
 }
@@ -2179,23 +2295,12 @@ fn release_registered_hotkey() {
     }
     unsafe {
         UnregisterHotKey(hwnd.0, HOTKEY_ID);
+        UnregisterHotKey(hwnd.0, HOTKEY_PROBE_ID);
     }
     HOTKEY_REGISTERED.store(false, Ordering::Relaxed);
 }
 
-fn sync_registered_hotkey() {
-    let hwnd = tray_hwnd();
-    if hwnd.0.is_null() {
-        return;
-    }
-    unsafe {
-        UnregisterHotKey(hwnd.0, HOTKEY_ID);
-    }
-    let Hotkey::Chord(mods, vk) = current_hotkey() else {
-        HOTKEY_REGISTERED.store(false, Ordering::Relaxed);
-        note("hotkey is double-ctrl");
-        return;
-    };
+fn win_mods(mods: u32) -> u32 {
     let mut win = WIN_MOD_NOREPEAT;
     if mods & MOD_ALT != 0 {
         win |= WIN_MOD_ALT;
@@ -2209,15 +2314,165 @@ fn sync_registered_hotkey() {
     if mods & MOD_WIN != 0 {
         win |= WIN_MOD_WIN;
     }
-    let ok = unsafe { RegisterHotKey(hwnd.0, HOTKEY_ID, win, vk) };
+    win
+}
+
+fn sync_registered_hotkey() -> bool {
+    let hwnd = tray_hwnd();
+    if hwnd.0.is_null() {
+        HOTKEY_REGISTERED.store(false, Ordering::Relaxed);
+        return false;
+    }
+    unsafe {
+        UnregisterHotKey(hwnd.0, HOTKEY_ID);
+        UnregisterHotKey(hwnd.0, HOTKEY_PROBE_ID);
+    }
+    let Hotkey::Chord(mods, vk) = current_hotkey() else {
+        HOTKEY_REGISTERED.store(false, Ordering::Relaxed);
+        note("hotkey is double-ctrl");
+        return true;
+    };
+    let ok = unsafe { RegisterHotKey(hwnd.0, HOTKEY_ID, win_mods(mods), vk) };
     if ok != 0 {
         HOTKEY_REGISTERED.store(true, Ordering::Relaxed);
         note(&format!("registered mods={mods} vk={vk}"));
+        true
     } else {
         HOTKEY_REGISTERED.store(false, Ordering::Relaxed);
         let err = unsafe { GetLastError() };
         note(&format!("register failed mods={mods} vk={vk} err={}", err.0));
+        false
     }
+}
+
+/// Probe with a separate hotkey id so we never mistake our own registration
+/// for an external conflict. Windows does not reveal the owning process.
+fn chord_conflict_owner(mods: u32, vk: u32) -> Option<String> {
+    let hwnd = tray_hwnd();
+    if hwnd.0.is_null() {
+        return None;
+    }
+    // Drop any of our registrations first — never probe against ourselves.
+    unsafe {
+        UnregisterHotKey(hwnd.0, HOTKEY_ID);
+        UnregisterHotKey(hwnd.0, HOTKEY_PROBE_ID);
+    }
+    HOTKEY_REGISTERED.store(false, Ordering::Relaxed);
+    let ok = unsafe { RegisterHotKey(hwnd.0, HOTKEY_PROBE_ID, win_mods(mods), vk) };
+    if ok != 0 {
+        unsafe {
+            UnregisterHotKey(hwnd.0, HOTKEY_PROBE_ID);
+        }
+        return None;
+    }
+    Some(guess_hotkey_owner(mods, vk).unwrap_or_else(|| {
+        "其他程序（系统不告知具体是谁）".to_string()
+    }))
+}
+
+/// Best-effort guess: match common chords against running processes.
+/// Not authoritative — Windows has no API for the real owner.
+fn guess_hotkey_owner(mods: u32, vk: u32) -> Option<String> {
+    let running = running_process_names();
+    for entry in KNOWN_HOTKEYS {
+        if entry.mods != mods || entry.vk != vk {
+            continue;
+        }
+        for (needle, label) in entry.apps {
+            if running.iter().any(|name| name.contains(needle)) {
+                return Some((*label).to_string());
+            }
+        }
+        if let Some(fallback) = entry.fallback {
+            return Some(fallback.to_string());
+        }
+    }
+    None
+}
+
+struct KnownHotkey {
+    mods: u32,
+    vk: u32,
+    apps: &'static [(&'static str, &'static str)],
+    fallback: Option<&'static str>,
+}
+
+// Virtual-key Space = 0x20. Prefer apps we can actually see running.
+const KNOWN_HOTKEYS: &[KnownHotkey] = &[
+    KnownHotkey {
+        mods: MOD_ALT,
+        vk: 0x20,
+        apps: &[
+            ("powertoys", "PowerToys"),
+            ("everything", "Everything"),
+            ("listary", "Listary"),
+            ("utools", "uTools"),
+            ("quicker", "Quicker"),
+            ("wox", "Wox"),
+            ("flow.launcher", "Flow Launcher"),
+            ("launchy", "Launchy"),
+        ],
+        fallback: Some("常见启动器（如 PowerToys / Everything）"),
+    },
+    KnownHotkey {
+        mods: MOD_CTRL,
+        vk: 0x20,
+        apps: &[
+            ("textinputhost", "微软拼音等输入法"),
+            ("ctfmon", "输入法服务"),
+            ("sogou", "搜狗输入法"),
+            ("baiduinput", "百度输入法"),
+            ("qqpinyin", "QQ 输入法"),
+        ],
+        fallback: Some("中文输入法（Ctrl+Space 常被占用）"),
+    },
+    KnownHotkey {
+        mods: MOD_CTRL | MOD_SHIFT,
+        vk: 0x20,
+        apps: &[
+            ("textinputhost", "微软拼音等输入法"),
+            ("ctfmon", "输入法服务"),
+        ],
+        fallback: Some("输入法切换相关快捷键"),
+    },
+    KnownHotkey {
+        mods: MOD_CTRL | MOD_ALT,
+        vk: 0x54, // T
+        apps: &[("powertoys", "PowerToys"), ("snipaste", "Snipaste")],
+        fallback: None,
+    },
+];
+
+fn running_process_names() -> Vec<String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return Vec::new();
+    };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut names = Vec::new();
+    let mut ok = unsafe { Process32FirstW(snap, &mut entry) }.is_ok();
+    while ok {
+        let raw = entry.szExeFile;
+        let len = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
+        let name = String::from_utf16_lossy(&raw[..len]).to_ascii_lowercase();
+        // Never treat our own process as the conflicting owner.
+        if !name.contains("findthing") {
+            names.push(name);
+        }
+        ok = unsafe { Process32NextW(snap, &mut entry) }.is_ok();
+    }
+    unsafe {
+        let _ = CloseHandle(snap);
+    }
+    names
 }
 
 fn note(line: &str) {
@@ -2514,7 +2769,8 @@ fn refresh_injected_flag() {
 }
 
 fn is_modifier(vk: u32) -> bool {
-    vk == VK_LCONTROL.0 as u32
+    vk == VK_CONTROL.0 as u32
+        || vk == VK_LCONTROL.0 as u32
         || vk == VK_RCONTROL.0 as u32
         || vk == VK_MENU.0 as u32
         || vk == VK_LMENU.0 as u32
@@ -2524,6 +2780,23 @@ fn is_modifier(vk: u32) -> bool {
         || vk == 0xA1
         || vk == VK_LWIN.0 as u32
         || vk == VK_RWIN.0 as u32
+}
+
+/// Keys that can finish a summon chord (modifier + this key).
+fn is_hotkey_key(vk: u32) -> bool {
+    match vk {
+        // Letters, digits, Space/Tab/Enter, F1-F24
+        0x41..=0x5A | 0x30..=0x39 | 0x20 | 0x09 | 0x0D | 0x70..=0x87 => true,
+        // Navigation / editing
+        0x21..=0x2E => true, // PageUp..Delete, arrows, Home/End, Insert
+        // Numpad
+        0x60..=0x6F => true,
+        // OEM punctuation: ;=,-./`[\]'
+        0xBA..=0xC0 | 0xDB..=0xDE => true,
+        // Browser/media keys sometimes used as hotkeys
+        0xA6..=0xB7 => true,
+        _ => false,
+    }
 }
 
 fn live_mods() -> u32 {
@@ -2560,11 +2833,97 @@ fn current_hotkey() -> Hotkey {
 }
 
 fn store_hotkey(hotkey: Hotkey) {
+    let label = hotkey_label(hotkey);
+    let owner = match hotkey {
+        Hotkey::DoubleCtrl => None,
+        Hotkey::Chord(mods, vk) => chord_conflict_owner(mods, vk),
+    };
     *HOTKEY.lock().unwrap_or_else(|err| err.into_inner()) = hotkey;
     CAPTURE.store(false, Ordering::Relaxed);
     let _ = std::fs::write(hotkey_path(), encode_hotkey(hotkey));
-    sync_registered_hotkey();
+    let registered = sync_registered_hotkey();
+    // Probe already released our ids; a failed sync here is still an external hold,
+    // never findthing colliding with itself.
+    let message = if let Some(owner) = owner.as_ref() {
+        format!("已设置；与「{owner}」冲突，将尽量用备用方式呼出")
+    } else if !registered && matches!(hotkey, Hotkey::Chord(_, _)) {
+        format!("已设置；仍被其他程序占用（不是 findthing），将尽量用备用方式呼出")
+    } else {
+        format!("已设置呼出快捷键")
+    };
+    let (keys, double) = match hotkey {
+        Hotkey::DoubleCtrl => (vec!["Ctrl".into(), "Ctrl".into()], true),
+        Hotkey::Chord(mods, vk) => (chord_parts(mods, vk), false),
+    };
+    set_capture_ui(keys, double, message.clone());
+    set_capture_message(format!("{message}：{label}"));
     emit(ShellEvent::CaptureDone);
+}
+
+fn hotkey_label(hotkey: Hotkey) -> String {
+    match hotkey {
+        Hotkey::DoubleCtrl => "Ctrl + Ctrl".to_string(),
+        Hotkey::Chord(mods, vk) => chord_parts(mods, vk).join(" + "),
+    }
+}
+
+fn mod_key_names(mods: u32) -> Vec<String> {
+    let mut parts = Vec::new();
+    if mods & MOD_CTRL != 0 {
+        parts.push("Ctrl".to_string());
+    }
+    if mods & MOD_ALT != 0 {
+        parts.push("Alt".to_string());
+    }
+    if mods & MOD_SHIFT != 0 {
+        parts.push("Shift".to_string());
+    }
+    if mods & MOD_WIN != 0 {
+        parts.push("Win".to_string());
+    }
+    parts
+}
+
+fn key_name(vk: u32) -> String {
+    match vk {
+        0x08 => "Backspace".to_string(),
+        0x09 => "Tab".to_string(),
+        0x0D => "Enter".to_string(),
+        0x1B => "Esc".to_string(),
+        0x20 => "Space".to_string(),
+        0x21 => "PageUp".to_string(),
+        0x22 => "PageDown".to_string(),
+        0x23 => "End".to_string(),
+        0x24 => "Home".to_string(),
+        0x25 => "←".to_string(),
+        0x26 => "↑".to_string(),
+        0x27 => "→".to_string(),
+        0x28 => "↓".to_string(),
+        0x2C => "PrintScreen".to_string(),
+        0x2D => "Insert".to_string(),
+        0x2E => "Delete".to_string(),
+        0x30..=0x39 => char::from(b'0' + (vk - 0x30) as u8).to_string(),
+        0x41..=0x5A => char::from(b'A' + (vk - 0x41) as u8).to_string(),
+        0x60..=0x69 => format!("Num{}", vk - 0x60),
+        0x6A => "Num*".to_string(),
+        0x6B => "Num+".to_string(),
+        0x6D => "Num-".to_string(),
+        0x6E => "Num.".to_string(),
+        0x6F => "Num/".to_string(),
+        0x70..=0x87 => format!("F{}", vk - 0x6F),
+        0xBA => ";".to_string(),
+        0xBB => "=".to_string(),
+        0xBC => ",".to_string(),
+        0xBD => "-".to_string(),
+        0xBE => ".".to_string(),
+        0xBF => "/".to_string(),
+        0xC0 => "`".to_string(),
+        0xDB => "[".to_string(),
+        0xDC => "\\".to_string(),
+        0xDD => "]".to_string(),
+        0xDE => "'".to_string(),
+        other => format!("Key{other}"),
+    }
 }
 
 fn load_hotkey() {
@@ -2651,36 +3010,15 @@ fn parse_hotkey(text: &str) -> Option<Hotkey> {
 }
 
 fn chord_parts(mods: u32, vk: u32) -> Vec<String> {
-    let mut parts = Vec::new();
-    if mods & MOD_CTRL != 0 {
-        parts.push("Ctrl".to_string());
-    }
-    if mods & MOD_ALT != 0 {
-        parts.push("Alt".to_string());
-    }
-    if mods & MOD_SHIFT != 0 {
-        parts.push("Shift".to_string());
-    }
-    if mods & MOD_WIN != 0 {
-        parts.push("Win".to_string());
-    }
-    let key = match vk {
-        0x20 => "Space".to_string(),
-        0x09 => "Tab".to_string(),
-        0x0D => "Enter".to_string(),
-        0x1B => "Esc".to_string(),
-        0x41..=0x5A => char::from(b'A' + (vk - 0x41) as u8).to_string(),
-        0x70..=0x7B => format!("F{}", vk - 0x6F),
-        other => other.to_string(),
-    };
-    parts.push(key);
+    let mut parts = mod_key_names(mods);
+    parts.push(key_name(vk));
     parts
 }
 
 fn event_vk(info: &KBDLLHOOKSTRUCT) -> u32 {
     let vk = info.vkCode;
     // Chinese IME reports VK_PROCESSKEY / VK_PACKET here. The scan code is still the physical key.
-    if vk == 0xE5 || vk == 0xE7 {
+    if vk == 0xE5 || vk == 0xE7 || vk == 0 {
         let mapped = unsafe { MapVirtualKeyW(info.scanCode, MAPVK_VSC_TO_VK_EX) };
         if mapped != 0 {
             return mapped;
@@ -3006,7 +3344,7 @@ fn wide(text: &str) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{set_startup, startup_enabled};
+    use super::{set_startup, startup_enabled, Hotkey, MOD_ALT, MOD_CTRL, MOD_SHIFT};
 
     #[test]
     fn the_startup_switch_can_be_turned_on_and_off() {
@@ -3025,5 +3363,115 @@ mod tests {
         super::mark_quiet_launch();
         assert!(super::take_quiet_launch());
         assert!(!super::take_quiet_launch());
+    }
+
+    #[test]
+    fn hotkey_labels_describe_chords() {
+        assert_eq!(super::hotkey_label(Hotkey::DoubleCtrl), "Ctrl + Ctrl");
+        assert_eq!(
+            super::hotkey_label(Hotkey::Chord(MOD_CTRL | MOD_ALT, 0x20)),
+            "Ctrl + Alt + Space"
+        );
+        assert_eq!(
+            super::encode_hotkey(Hotkey::Chord(MOD_ALT, 0x20)),
+            "chord 2 32"
+        );
+        assert_eq!(
+            super::hotkey_label(Hotkey::Chord(MOD_CTRL, 0x4B)),
+            "Ctrl + K"
+        );
+        assert_eq!(
+            super::hotkey_label(Hotkey::Chord(MOD_ALT, 0x70)),
+            "Alt + F1"
+        );
+        assert_eq!(
+            super::hotkey_label(Hotkey::Chord(MOD_CTRL | MOD_SHIFT, 0xBB)),
+            "Ctrl + Shift + ="
+        );
+        assert!(super::is_hotkey_key(0x41)); // A
+        assert!(super::is_hotkey_key(0x70)); // F1
+        assert!(super::is_hotkey_key(0xBC)); // ,
+        assert!(!super::is_hotkey_key(0x1B)); // Esc is cancel, not a chord key
+    }
+
+    #[test]
+    fn capture_message_roundtrips() {
+        super::set_capture_message("已设置呼出快捷键：Alt + Space");
+        assert_eq!(
+            super::take_capture_message().as_deref(),
+            Some("已设置呼出快捷键：Alt + Space")
+        );
+        assert!(super::take_capture_message().is_none());
+    }
+
+    #[test]
+    fn known_hotkey_catalog_covers_alt_space() {
+        let hit = super::KNOWN_HOTKEYS
+            .iter()
+            .find(|item| item.mods == MOD_ALT && item.vk == 0x20);
+        assert!(hit.is_some());
+        assert!(hit
+            .unwrap()
+            .apps
+            .iter()
+            .any(|(needle, _)| *needle == "powertoys"));
+    }
+
+    #[test]
+    fn running_process_list_skips_findthing_name_filter_logic() {
+        // Smoke: enumeration should not panic; self-name filtering is applied inside.
+        let names = super::running_process_names();
+        assert!(names.iter().all(|name| !name.contains("findthing")));
+    }
+
+    #[test]
+    fn register_hotkey_conflict_can_be_detected() {
+        use windows::core::w;
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, RegisterClassExW, CS_HREDRAW, CS_VREDRAW, WNDCLASSEXW,
+            WS_POPUP,
+        };
+
+        let class = w!("findthing_hotkey_probe");
+        let module = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(super::wnd_proc),
+            hInstance: module.into(),
+            lpszClassName: class,
+            ..Default::default()
+        };
+        unsafe {
+            let _ = RegisterClassExW(&wc);
+        }
+        let hwnd = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                class,
+                w!("findthing-probe"),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                Some(module.into()),
+                None,
+            )
+        }
+        .expect("probe window");
+        let mods = super::WIN_MOD_NOREPEAT | super::WIN_MOD_CONTROL | super::WIN_MOD_SHIFT;
+        let vk = 0x70u32; // F1 — uncommon global chord for a quick probe
+        let first = unsafe { super::RegisterHotKey(hwnd.0, 42, mods, vk) };
+        assert_ne!(first, 0, "first registration should succeed");
+        let second = unsafe { super::RegisterHotKey(hwnd.0, 43, mods, vk) };
+        assert_eq!(second, 0, "second registration should report a conflict");
+        unsafe {
+            super::UnregisterHotKey(hwnd.0, 42);
+            let _ = DestroyWindow(hwnd);
+        }
     }
 }

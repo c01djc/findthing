@@ -1,6 +1,6 @@
 [package]
 name = "findthing"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 description = "Windows 文件搜索、文件夹内定位和命令引导"
 publish = false
@@ -32,6 +32,7 @@ windows = { version = "0.61", features = [
     "Win32_System_Ole",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Variant",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",

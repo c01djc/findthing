@@ -726,6 +726,9 @@ export component Launcher inherits Window {
     property <length> index-box: !index-done ? (query == "" && composing == "" ? 196px : 70px) : 0px;
     property <length> index-pad: index-box == 0px ? 0px : index-box + 10px;
     in property <bool> capturing: false;
+    in property <[string]> capture-keys: [];
+    in property <bool> capture-double: false;
+    in property <string> capture-hint: "";
     in property <string> theme: "paper";
 
     property <bool> dark: theme == "ink";
@@ -1193,10 +1196,47 @@ export component Launcher inherits Window {
                     }
                 }
 
-                if root.query == "" && input.preedit-text == "" && (root.index-done || root.capturing): Text {
+                if root.capturing || root.capture-hint != "": HorizontalLayout {
+                    x: root.field-x;
+                    y: 0;
+                    width: parent.width - root.field-x - 16px - root.index-pad;
+                    height: 100%;
+                    spacing: 8px;
+                    alignment: start;
+
+                    if root.capture-keys.length > 0: HorizontalLayout {
+                        spacing: 4px;
+                        alignment: center;
+                        for key[i] in root.capture-keys: HorizontalLayout {
+                            spacing: 4px;
+                            if i > 0: Text {
+                                text: "+";
+                                font-size: 13px;
+                                font-weight: 650;
+                                color: root.detail-color;
+                                vertical-alignment: center;
+                            }
+                            KeyCap {
+                                label: key;
+                                solid: true;
+                                on-dark: root.dark;
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: root.capture-hint == "" ? (root.capturing ? "按下组合键，或再双击 Ctrl" : "") : root.capture-hint;
+                        color: root.capture-keys.length > 0 ? root.detail-color : root.placeholder;
+                        font-size: root.ledger ? 13px : 14px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                if root.query == "" && input.preedit-text == "" && root.index-done && !root.capturing && root.capture-hint == "": Text {
                     x: root.field-x;
                     y: (parent.height - self.height) / 2;
-                    text: root.capturing ? "按下新的呼出快捷键" : "搜索文件名，或输入命令";
+                    text: "搜索文件名，或输入命令";
                     color: root.placeholder;
                     font-size: root.ledger ? 15px : 16px;
                 }
@@ -1209,6 +1249,7 @@ export component Launcher inherits Window {
                     vertical-alignment: center;
                     font-size: root.ledger ? 15px : 16px;
                     color: root.split ? root.ink : root.title-color;
+                    opacity: (root.capturing || root.capture-hint != "") ? 0 : 1;
                     text <=> root.query;
                     changed preedit-text => {
                         root.query-changed(root.query + self.preedit-text);

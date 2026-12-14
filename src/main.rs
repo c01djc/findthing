@@ -175,12 +175,34 @@ fn app_main() {
                         platform::ShellEvent::Capture => {
                             show_launcher(&ui, &catalog, &state.model, &state.hits);
                             ui.set_capturing(true);
-                            ui.set_status("按下组合键，或再双击 Ctrl".into());
+                            paint_capture(&ui);
+                            platform::extend_hold(60_000);
+                        }
+                        platform::ShellEvent::CapturePreview => {
+                            if ui.get_capturing() {
+                                paint_capture(&ui);
+                                platform::extend_hold(60_000);
+                            }
                         }
                         platform::ShellEvent::CaptureDone => {
                             ui.set_capturing(false);
                             paint_summon(&ui);
-                            ui.set_status("".into());
+                            paint_capture(&ui);
+                            let note = platform::take_capture_message().unwrap_or_default();
+                            if !note.is_empty() {
+                                ui.set_status(note.into());
+                            }
+                            platform::extend_hold(4_000);
+                            let weak = ui.as_weak();
+                            slint::Timer::single_shot(
+                                std::time::Duration::from_secs(4),
+                                move || {
+                                    let Some(ui) = weak.upgrade() else {
+                                        return;
+                                    };
+                                    clear_capture_flash(&ui);
+                                },
+                            );
                         }
                         platform::ShellEvent::Theme => present_theme(&ui),
                         platform::ShellEvent::Save => {
@@ -721,6 +743,26 @@ fn paint_summon(ui: &Launcher) {
     ui.set_summon_keys(Rc::new(VecModel::from(keys)).into());
 }
 
+fn paint_capture(ui: &Launcher) {
+    let preview = platform::capture_ui();
+    let keys = preview
+        .keys
+        .into_iter()
+        .map(slint::SharedString::from)
+        .collect::<Vec<_>>();
+    ui.set_capture_keys(Rc::new(VecModel::from(keys)).into());
+    ui.set_capture_double(preview.double);
+    ui.set_capture_hint(preview.hint.into());
+}
+
+fn clear_capture_flash(ui: &Launcher) {
+    platform::clear_capture_ui();
+    ui.set_capture_keys(Rc::new(VecModel::<slint::SharedString>::from(Vec::<slint::SharedString>::new())).into());
+    ui.set_capture_double(false);
+    ui.set_capture_hint("".into());
+    ui.set_status("".into());
+}
+
 fn try_open_typed_path(
     ui: &Launcher,
     query: &str,
@@ -951,6 +993,7 @@ fn hide_launcher(ui: &Launcher) {
     platform::set_launcher_visible(false);
     platform::cancel_capture();
     ui.set_capturing(false);
+    clear_capture_flash(ui);
     ui.invoke_play_out();
     let weak = ui.as_weak();
     slint::Timer::single_shot(std::time::Duration::from_millis(170), move || {
